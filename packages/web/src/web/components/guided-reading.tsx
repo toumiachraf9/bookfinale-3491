@@ -1,52 +1,50 @@
 import { useEffect, useRef, useState } from "react";
-import { BookOpenText, LoaderCircle, Square, Users } from "lucide-react";
+import { BookOpenText, LoaderCircle, Pause, Play, Square } from "lucide-react";
 import type { GuidedState } from "../hooks/use-folio";
 import { prepareReading, readingText, wordAt } from "../lib/guided";
 import type { PdfDocument } from "../lib/pdf";
-import { Ornament } from "./folio-book";
 
 type TextState = ReturnType<typeof prepareReading>;
-
-export function GuidedReading({ session, page, total, doc, title, shared, connected, clock, advance, stop, busy, notice }: {
-  session: GuidedState; page: number; total: number; doc: PdfDocument | null; title: string; shared: boolean; connected: boolean;
-  clock: () => number; advance: (revision: number) => void; stop: () => void; busy: boolean; notice: string;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { dialog.current?.showModal(); }, []);
-  return <dialog ref={dialog} className="folio-modal guide-modal" aria-labelledby="guided-title" onCancel={(event) => event.preventDefault()}>
-    <header className="guide-header">
-      <div><span className="modal-kicker"><BookOpenText size={14}/> LECTURE GUIDÉE</span><h2 id="guided-title" title={title}>{title}</h2></div>
-      {shared && <span className="guide-sync"><Users size={14}/><span>{connected ? "Synchronisée" : "Reconnexion…"}</span></span>}
-    </header>
-    <Ornament/>
-    <GuidePage key={session.revision} {...{ session, page, total, doc, connected, clock, advance }}/>
-    <footer className="guide-footer"><span>Page {page} / {total}</span><button className="guide-stop" type="button" disabled={busy || !connected} onClick={stop}>{busy ? <LoaderCircle size={15} className="spin"/> : <Square size={13}/>} Arrêter</button></footer>
-    {notice && <output className="dialog-notice">{notice}</output>}
-  </dialog>;
+function playbackFrame(session: GuidedState, time: number, text?: TextState | null) {
+  return {
+    count: session.countdown ? Math.max(0, Math.ceil(-time / 1000)) : 0,
+    index: text && time >= 0 ? Math.min(wordAt(text.ends, time), text.ends.length - 1) : -1,
+  };
 }
 
-function GuidePage({ session, page, total, doc, connected, clock, advance }: { session: GuidedState; page: number; total: number; doc: PdfDocument | null; connected: boolean; clock: () => number; advance: (revision: number) => void }) {
-  const [elapsed, setElapsed] = useState(() => clock() - session.at);
-  const [text, setText] = useState<TextState | null>(null);
-  const [failed, setFailed] = useState(false);
+export function useGuidedReading({ session, page, total, doc, connected, clock, advance }: {
+  session: GuidedState | null; page: number; total: number; doc: PdfDocument | null; connected: boolean;
+  clock: () => number; advance: (revision: number) => void;
+}) {
+  const active = !!session;
+  const [loaded, setLoaded] = useState<{ doc: PdfDocument | null; page: number; text: TextState | null } | null>(null);
+  const [frame, setFrame] = useState<{ session: GuidedState; count: number; index: number } | null>(null);
   const advanceRef = useRef(advance);
   advanceRef.current = advance;
-  const scroller = useRef<HTMLDivElement>(null), highlight = useRef<HTMLElement>(null);
+  const current = active && loaded?.page === page && loaded.doc === doc ? loaded : null;
+  const text = current?.text;
+  const failed = !!current && !text;
 
   useEffect(() => {
-    let current = true;
-    void readingText(doc, page).then((paragraphs) => { if (current) setText(prepareReading(paragraphs, !doc)); }).catch(() => { if (current) setFailed(true); });
-    if (page < total) void readingText(doc, page+1).catch(() => {});
-    return () => { current = false; };
-  }, [doc, page, total]);
+    if (!active) { setLoaded(null); return; }
+    let live = true;
+    void readingText(doc, page).then((paragraphs) => {
+      if (live) setLoaded({ doc, page, text: prepareReading(paragraphs, !doc) });
+    }).catch(() => { if (live) setLoaded({ doc, page, text: null }); });
+    if (page < total) void readingText(doc, page + 1).catch(() => {});
+    return () => { live = false; };
+  }, [active, doc, page, total]);
 
   useEffect(() => {
+    if (!session) return;
     let timer: number | undefined, attempted = -Infinity;
     const tick = () => {
       const now = clock();
-      const time = now - session.at;
-      setElapsed(time);
-      const duration = text?.length || (text || failed ? 2300 : Infinity);
+      const time = (session.pausedAt ?? now) - session.at;
+      const { count, index } = playbackFrame(session, time, text);
+      setFrame((old) => old?.session === session && old.count === count && old.index === index ? old : { session, count, index });
+      if (session.pausedAt !== null) return;
+      const duration = text?.length || (current ? 2300 : Infinity);
       if (connected && time >= duration && now - attempted > 1800) {
         attempted = now;
         advanceRef.current(session.revision);
@@ -55,33 +53,41 @@ function GuidePage({ session, page, total, doc, connected, clock, advance }: { s
     };
     tick();
     return () => window.clearTimeout(timer);
-  }, [session, text, failed, clock, connected]);
+  }, [session, text, current, clock, connected]);
 
-  const count = Math.ceil(-elapsed / 1000);
-  const index = !text || elapsed < 0 ? -1 : Math.min(wordAt(text.ends, elapsed), text.ends.length - 1);
-  useEffect(() => {
-    const target = highlight.current, area = scroller.current;
-    if (!target || !area) return;
-    const a = area.getBoundingClientRect(), w = target.getBoundingClientRect();
-    if (w.bottom > a.bottom - 32 || w.top < a.top + 12) area.scrollTo({ top: area.scrollTop + w.top - a.top - a.height*.36, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-  }, [index]);
+  if (!session) return null;
+  const { count, index } = frame?.session === session ? frame : playbackFrame(session, (session.pausedAt ?? clock()) - session.at, text);
+  return { page, count, index, words: text?.ends.length ?? 0, loading: !current, failed, total };
+}
 
-  let offset = 0;
-  const countdown = session.countdown && elapsed < 0;
+export type GuideView = NonNullable<ReturnType<typeof useGuidedReading>>;
+
+export function GuideLeafNotice({ guide }: { guide: GuideView }) {
+  if (!guide.count && !guide.loading && guide.words) return null;
+  return <div className="guide-veil"><div className="guide-center">
+    {guide.count ? <>
+      <span>LA LECTURE COMMENCE DANS</span>
+      <output className="guide-count" key={guide.count}>{guide.count <= 3 ? guide.count : "·"}</output>
+      <div className="guide-dots" aria-hidden="true">{[1, 2, 3].map((n) => <i key={n} className={n <= guide.count ? "lit" : ""}/>)}</div>
+    </> : guide.loading ? <><LoaderCircle className="spin" size={22}/><span>PRÉPARATION DU TEXTE</span></> :
+      <><BookOpenText size={23}/><p>{guide.failed ? "Impossible d’extraire le texte de cette page." : "Cette page ne contient pas de texte sélectionnable."}</p><span>{guide.page < guide.total ? "PASSAGE À LA PAGE SUIVANTE" : "DERNIÈRE PAGE"}</span></>}
+  </div></div>;
+}
+
+export function GuideControls({ guide, paused, connected, busy, notice, stop, togglePause }: {
+  guide: GuideView; paused: boolean; connected: boolean; busy: boolean; notice: string; stop: () => void; togglePause: () => void;
+}) {
   return <>
-    <div className="guide-paper" aria-busy={!text && !failed}>
-      {countdown ? <div className="guide-center guide-countdown">
-        <span>LA LECTURE COMMENCE DANS</span>
-        <output className="guide-count" key={count}>{count <= 3 ? count : "·"}</output>
-        <div className="guide-dots" aria-hidden="true">{[1,2,3].map((n) => <i key={n} className={n <= count ? "lit" : ""}/>)}</div>
-      </div> : !text && !failed ? <div className="guide-center"><LoaderCircle className="spin" size={25}/><span>PRÉPARATION DU TEXTE</span></div> : !text?.length ? <div className="guide-center"><BookOpenText size={28}/><p>{failed ? "Impossible d’extraire le texte de cette page." : "Cette page ne contient pas de texte sélectionnable."}</p><span>{page < total ? "PASSAGE À LA PAGE SUIVANTE" : "DERNIÈRE PAGE"}</span></div> :
-        <div className="guide-text" lang={text.lang} ref={scroller}>
-          {text.lines.map((line, row) => <p key={row}>{line.map((word) => {
-            const position = offset++;
-            return <span key={position}>{position === index ? <mark ref={highlight} data-word-index={position}>{word}</mark> : word}{" "}</span>;
-          })}</p>)}
-        </div>}
+    <div className="guide-info">
+      <span className="guide-mode"><BookOpenText size={14}/> Lecture guidée</span>
+      <span className="guide-page">Page {guide.page} / {guide.total}</span>
+      {!connected ? <output className="guide-paused">Reconnexion…</output> : paused && <output className="guide-paused">En pause</output>}
     </div>
-    <div className="guided-progress" aria-hidden="true"><span style={{ width: `${text?.ends.length && index >= 0 ? (index + 1) / text.ends.length * 100 : 0}%` }}/></div>
+    <div className="guide-actions">
+      <button className="guide-toggle" type="button" disabled={!connected} aria-disabled={busy || undefined} aria-busy={busy || undefined} onClick={busy ? undefined : togglePause}>{paused ? <Play size={14} fill="currentColor"/> : <Pause size={14}/>} {paused ? "Reprendre" : "Pause"}</button>
+      <button className="guide-stop" type="button" disabled={!connected} aria-disabled={busy || undefined} aria-busy={busy || undefined} onClick={busy ? undefined : stop}><Square size={13}/> Arrêter</button>
+    </div>
+    <div className="guided-progress" aria-hidden="true"><span style={{ width: `${guide.words && guide.index >= 0 ? (guide.index + 1) / guide.words * 100 : 0}%` }}/></div>
+    {notice && <output className="guide-error">{notice}</output>}
   </>;
 }

@@ -1,6 +1,6 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, BookOpen, BookOpenText, Check, ChevronRight, CircleHelp, Columns2, FileText, Link2, List, LoaderCircle, Maximize, Minimize, PanelTop, Play, Upload, Users, X } from "lucide-react";
-import { GuidedReading } from "../components/guided-reading";
+import { GuideControls, useGuidedReading } from "../components/guided-reading";
 import { FolioBook, Ornament } from "../components/folio-book";
 import { useFolio } from "../hooks/use-folio";
 import { CHAPTERS } from "../lib/sample";
@@ -31,9 +31,11 @@ export default function Index() {
   const prev = first > 1, next = last < book.total;
   const spread = first === last ? String(first) : `${first}–${last}`;
   const progress = Math.round(last / book.total * 100);
+  const connected = !f.room || status === "synced";
+  const guide = useGuidedReading({ session: f.guided, page, total: book.total, doc: book.doc, connected, clock: f.guidedClock, advance: (rev) => void f.guide("advance", rev) });
   const enabled = (!f.room || status === "synced") && !f.guided;
-  const onPrev = () => { if (prev) void f.turn(first - (single ? 1 : 2)); };
-  const onNext = () => { if (next) void f.turn(first + (single ? 1 : 2)); };
+  const onPrev = () => { if (enabled && prev) void f.turn(first - (single ? 1 : 2)); };
+  const onNext = () => { if (enabled && next) void f.turn(first + (single ? 1 : 2)); };
   const close = () => setDialog(null);
   useEffect(() => { if (f.guided) setDialog(null); }, [f.guided]);
   useEffect(() => {
@@ -65,8 +67,8 @@ export default function Index() {
       <div className="identity"><span className="brand-icon"><BookOpen size={22} strokeWidth={1.45}/></span><span className="brand">Folio<span>.</span></span><span className="brand-rule"/><span className="brand-subtitle">THE READING ROOM</span></div>
       <div className="header-actions">
         <input type="file" aria-label="Choose a PDF file" ref={input} accept=".pdf,application/pdf" hidden onChange={(e) => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) void f.chooseFile(file); }}/>
-        <button className="quiet-button" disabled={!!busy} onClick={() => input.current?.click()}><Upload size={16}/><span>Open PDF</span></button>
-        <button className="gold-button" onClick={() => { setCopied(false); setDialog("share"); }}><Users size={17}/><span>{f.room ? "Invite Readers" : "Read Together"}</span></button>
+        <button className="quiet-button" disabled={!!busy || !!guide} onClick={() => input.current?.click()}><Upload size={16}/><span>Open PDF</span></button>
+        <button className="gold-button" disabled={!!guide} onClick={() => { setCopied(false); setDialog("share"); }}><Users size={17}/><span>{f.room ? "Invite Readers" : "Read Together"}</span></button>
       </div>
     </header>
 
@@ -76,8 +78,9 @@ export default function Index() {
         <h1 title={book.title}>{book.title}</h1>
         <div className="byline">{book.doc ? <><FileText size={13}/> PDF document</> : <>Lewis Carroll <span/> Illustrated by John Tenniel</>}</div>
       </div>
-      <FolioBook page={first} flip={flip} doc={book.doc} total={book.total} single={single} previous={prev && enabled && !busy} next={next && enabled && !busy} onPrev={onPrev} onNext={onNext}/>
-      <div className="reader-controls" aria-label="Reading controls">
+      <FolioBook guide={guide} page={first} flip={flip} doc={book.doc} total={book.total} single={single} previous={prev && enabled && !busy} next={next && enabled && !busy} onPrev={onPrev} onNext={onNext}/>
+      <div className={`reader-controls ${guide ? "guide-controls" : ""}`} aria-label={guide ? "Commandes de lecture guidée" : "Reading controls"}>
+        {guide ? <GuideControls guide={guide} paused={f.guided?.pausedAt != null} connected={connected} busy={f.guideBusy} notice={f.notice} stop={() => void f.guide("stop")} togglePause={() => void f.guide(f.guided?.pausedAt == null ? "pause" : "resume")}/> : <>
         <div className="tools-left">
           <button className="guide-play" title="Démarrer la lecture guidée" aria-label="Démarrer la lecture guidée" disabled={!enabled || !!busy || f.guideBusy} onClick={() => void f.guide("start")}>{f.guideBusy && !f.guided ? <LoaderCircle size={15} className="spin"/> : <Play size={15} fill="currentColor"/>}<span>Lecture guidée</span></button>
           <span className="control-rule"/>
@@ -90,16 +93,16 @@ export default function Index() {
           <input type="range" aria-label="Reading progress" min="1" max={book.total} value={page} disabled={!enabled || !!busy || book.total === 1} onChange={(e) => { if (!f.room) void f.turn(Number(e.currentTarget.value)); }} onPointerUp={(e) => { if (f.room) { const b=e.currentTarget.getBoundingClientRect(); const pct=Math.min(1,Math.max(0,(e.clientX-b.left)/b.width)); void f.turn(1+Math.round(pct*(book.total-1))); } }} onKeyDown={(e) => { if (!f.room || !["ArrowLeft","ArrowRight","Home","End"].includes(e.key)) return; e.preventDefault(); e.stopPropagation(); void f.turn(e.key === "Home" ? 1 : e.key === "End" ? book.total : page + (e.key === "ArrowLeft" ? -1 : 1)); }} style={{ "--read": `${progress}%` } as React.CSSProperties}/>
         </div>
         <div className="tools-right"><span className="percent">{progress}% read</span><span className="control-rule"/><button className="tool" title={focus ? "Exit focus mode (F)" : "Focus mode (F)"} aria-label={focus ? "Exit focus mode" : "Focus mode"} onClick={() => setFocus((v) => !v)}>{focus ? <Minimize size={17}/> : <Maximize size={17}/>}</button></div>
+        </>}
       </div>
-      <div className="reading-hint"><kbd>←</kbd><kbd>→</kbd><span className="desktop-hint">Use arrow keys to turn pages</span><span className="touch-hint">Swipe or tap a corner to turn a page</span></div>
+      <div className="reading-hint" style={guide ? { visibility: "hidden" } : undefined}><kbd>←</kbd><kbd>→</kbd><span className="desktop-hint">Use arrow keys to turn pages</span><span className="touch-hint">Swipe or tap a corner to turn a page</span></div>
     </main>
 
     <footer className="statusbar">
       <div className="presence" aria-live="polite"><span className={`presence-dot ${status}`}/><strong>{status === "solo" ? "Solo reading" : status === "synced" ? `${f.active} ${f.active === 1 ? "reader" : "readers"} in room` : status === "connecting" ? "Connecting to room…" : status === "missing" ? "Room unavailable" : "Reconnecting…"}</strong><span className="footer-sep"/><span className="presence-detail">{status === "solo" ? "Your private reading space" : status === "synced" ? "Pages synced" : "Shared reading"}</span></div>
-      <button className="help-button" aria-label="Reading shortcuts" onClick={() => setDialog("help")}><CircleHelp size={15}/><span>Reading shortcuts</span></button>
+      <button className="help-button" disabled={!!guide} aria-label="Reading shortcuts" onClick={() => setDialog("help")}><CircleHelp size={15}/><span>Reading shortcuts</span></button>
     </footer>
 
-    {f.guided && <GuidedReading session={f.guided} page={page} total={book.total} doc={book.doc} title={book.title} shared={!!f.room} connected={!f.room || status === "synced"} clock={f.guidedClock} advance={(rev) => void f.guide("advance", rev)} stop={() => void f.guide("stop")} busy={f.guideBusy} notice={f.notice}/>}
     {!dialog && !f.guided && (busy || f.notice) && <div className="reader-notice">{busy && <LoaderCircle size={17} className="spin"/>}<output>{busy || f.notice}</output>{!busy && <button aria-label="Dismiss message" onClick={() => f.setNotice("")}><X size={16}/></button>}</div>}
     {!f.guided && dialog === "share" && <Modal title="Read together" kicker="THE READING ROOM" onClose={close}>
       {status === "missing" ? <><p>This invitation is no longer available. Return to solo reading to start a new room.</p><button className="modal-primary" onClick={() => { f.leave(); close(); }}>Return to solo reading</button></> : f.room ? <>

@@ -8,4 +8,6 @@ A dark walnut writing desk lit by a warm lamp, with the open book as the hero. A
 - Compact bottom control bar with layout, contents, progress/page jump, and focus mode. Keep clear focus states and keyboard/touch controls; default to a single leaf on narrow displays. Reduce animation when requested by OS.
 - Warm paper dialogs for inviting and contents. Share-link rooms are capability protected; active reader count and sync state appear in the footer. No accounts required.
 
-Guided reading: brass Play in the control bar opens a wider paper dialog. A centered numeral and three brass dots carry the countdown; afterward, the full selected page remains visible with a soft amber highlight and automatic scrolling. Page and room labels, a thin word-progress rule, and a Stop control stay visible. No spoken audio.
+Guided reading: brass Play in the control bar gently enlarges the same open book, with no dialog or change of layout. The active leaf shows the countdown over its own paper; afterward an amber highlight follows the words in the original text or PDF. The book eases back to its normal size on stop or completion. Respect reduced-motion preferences. No spoken audio.
+
+Guided playback is deliberately slower. The reading toolbar shows page and word progress, Pause/Reprendre, Arrêter, and a visible paused status. Pausing freezes the countdown or the current highlighted word for everyone; resuming continues from that position.

@@ -15,39 +15,66 @@ export function wordDuration(token: string, language: "fr" | "en") {
   const words = token.match(/[\p{L}\p{N}]+(?:[’'-][\p{L}\p{N}]+)*/gu) ?? [];
   const count = Math.max(1, words.reduce((sum, word) => sum + (language === "fr" ? frenchSyllables(word) : syllable(word)), 0));
   const punctuation = /[.!?…][»”’"')\]]*$/u.test(token) ? 310 : /[,;:—][»”’"')\]]*$/u.test(token) ? 145 : 0;
-  return 140 + Math.min(count, 15)*96 + punctuation;
+  return Math.round(1.30 * (140 + Math.min(count, 15)*96 + punctuation));
 }
 
-const cache = new WeakMap<PdfDocument, Map<number, Promise<string[]>>>();
-async function pdfText(doc: PdfDocument, page: number) {
+export type PdfWordPart = { item: number; start: number; end: number };
+
+async function extractPdfReading(doc: PdfDocument, page: number) {
   const pdfPage = await doc.getPage(page);
   const content = await pdfPage.getTextContent();
-  const lines: string[] = [];
-  let line = "", prevY: number | null = null, last: { x: number; w: number } | null = null;
+  const runs: { item: number; start: number; end: number }[] = [];
+  let raw = "", itemIndex = -1, prevY: number | null = null;
+  let last: { x: number; w: number } | null = null;
+  const breakLine = () => { if (raw && !/\s$/.test(raw)) raw += " "; last = null; };
   for (const item of content.items) {
     if (!("str" in item)) continue;
+    itemIndex++;
     const x = item.transform[4] ?? 0, y = item.transform[5] ?? 0;
-    const shifted = prevY !== null && Math.abs(y - prevY) > Math.max(item.height * .38, 2);
-    if (shifted && line.trim()) { lines.push(line.trim()); line = ""; last = null; }
-    if (item.str && line && last && x - last.x - last.w > Math.max(1.1, item.height*.13) && !/\s$/.test(line) && !/^\s/.test(item.str)) line += " ";
-    line += item.str;
+    if (prevY !== null && Math.abs(y - prevY) > Math.max(item.height * .38, 2)) breakLine();
+    if (item.str && last && x - last.x - last.w > Math.max(1.1, item.height*.13) && !/\s$/.test(raw) && !/^\s/.test(item.str)) raw += " ";
+    if (item.str) {
+      runs.push({ item: itemIndex, start: raw.length, end: raw.length + item.str.length });
+      raw += item.str;
+    }
     last = { x, w: item.width }; prevY = y;
-    if (item.hasEOL && line.trim()) { lines.push(line.trim()); line = ""; last = null; }
+    if (item.hasEOL) breakLine();
   }
-  if (line.trim()) lines.push(line.trim());
-  return [lines.join(" ").replace(/(\p{L})-\s+(?=\p{Ll})/gu, "$1").replace(/\s+/g," ").trim()].filter(Boolean);
+  const words: string[] = [], parts: PdfWordPart[][] = [];
+  let runIndex = 0, previous = "";
+  for (const token of raw.matchAll(/\S+/g)) {
+    const start = token.index, end = start + token[0].length;
+    const wordParts: PdfWordPart[] = [];
+    while (runs[runIndex] && runs[runIndex]!.end <= start) runIndex++;
+    for (let i = runIndex; runs[i] && runs[i]!.start < end; i++) {
+      const run = runs[i]!;
+      wordParts.push({ item: run.item, start: Math.max(0, start - run.start), end: Math.min(end, run.end) - run.start });
+    }
+    // Keep both printed fragments when a hyphenated word is read as one token.
+    if (/\p{L}-$/u.test(previous) && /^\p{Ll}/u.test(token[0])) {
+      words[words.length - 1] = words[words.length - 1]!.slice(0, -1) + token[0];
+      parts[parts.length - 1]!.push(...wordParts);
+    } else { words.push(token[0]); parts.push(wordParts); }
+    previous = token[0];
+  }
+  return { pdfPage, content, parts, paragraphs: words.length ? [words.join(" ")] : [] };
 }
 
-export function readingText(doc: PdfDocument | null, page: number): Promise<string[]> {
-  if (!doc) return Promise.resolve(SAMPLE_PAGES[page-1]?.map((p) => p.replace(/_/g, "")) ?? []);
+const cache = new WeakMap<PdfDocument, Map<number, ReturnType<typeof extractPdfReading>>>();
+export function pdfReading(doc: PdfDocument, page: number) {
   let pages = cache.get(doc);
   if (!pages) { pages = new Map(); cache.set(doc, pages); }
   const existing = pages.get(page);
   if (existing) return existing;
   if (pages.size >= 8) pages.delete(pages.keys().next().value!);
-  const load = pdfText(doc, page).catch((error) => { pages.delete(page); throw error; });
+  const load = extractPdfReading(doc, page).catch((error) => { pages.delete(page); throw error; });
   pages.set(page, load);
   return load;
+}
+
+export async function readingText(doc: PdfDocument | null, page: number): Promise<string[]> {
+  if (!doc) return SAMPLE_PAGES[page-1]?.map((p) => p.replace(/_/g, "")) ?? [];
+  return (await pdfReading(doc, page)).paragraphs;
 }
 
 export function prepareReading(paragraphs: string[], sample: boolean) {

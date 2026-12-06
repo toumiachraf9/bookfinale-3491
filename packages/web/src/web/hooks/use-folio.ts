@@ -5,7 +5,7 @@ import { readingText } from "../lib/guided";
 import { openPdf, type PdfDocument } from "../lib/pdf";
 import { SAMPLE_PAGES, SAMPLE_TITLE } from "../lib/sample";
 
-export type GuidedState = { at: number; countdown: boolean; revision: number };
+export type GuidedState = { at: number; pausedAt: number | null; countdown: boolean; revision: number };
 type Book = { title: string; doc: PdfDocument | null; total: number; file?: File; id: string | null };
 const sample: Book = { title: SAMPLE_TITLE, doc: null, total: SAMPLE_PAGES.length, id: null };
 const message = (error: unknown, fallback: string) => error instanceof Error && error.message && !/failed to fetch|internal server error/i.test(error.message) ? error.message : fallback;
@@ -84,7 +84,7 @@ export function useFolio(single: boolean) {
             } else swap(sample, state.page);
           } else showPage(state.page, revision.current >= 0);
           revision.current = state.revision;
-          applyGuide(state.guidedAt === null ? null : { at: state.guidedAt, countdown: !!state.guidedCountdown, revision: state.revision });
+          applyGuide(state.guidedAt === null ? null : { at: state.guidedAt, pausedAt: state.guidedPausedAt, countdown: !!state.guidedCountdown, revision: state.revision });
         }
         setStatus("synced");
       } catch (error) {
@@ -166,9 +166,10 @@ export function useFolio(single: boolean) {
     finally { busyRef.current = false; setBusy(""); }
   };
 
-  const guide = useCallback(async (action: "start" | "stop" | "advance", expected?: number) => {
+  const guide = useCallback(async (action: "start" | "stop" | "advance" | "pause" | "resume", expected?: number) => {
     const current = guideRef.current;
     if (busyRef.current || lock.current || (action === "start" ? !!current : !current) || (expected !== undefined && expected !== current?.revision) || (room && status !== "synced")) return;
+    if (current && ((current.pausedAt !== null && (action === "advance" || action === "pause")) || (current.pausedAt === null && action === "resume"))) return;
     lock.current = true;
     if (action !== "advance") setGuideBusy(true);
     try {
@@ -185,12 +186,16 @@ export function useFolio(single: boolean) {
         syncClock(result.serverNow, sent);
         revision.current = result.revision;
         showPage(result.page, true);
-        applyGuide(result.guidedAt === null ? null : { at: result.guidedAt, countdown: !!result.guidedCountdown, revision: result.revision });
+        applyGuide(result.guidedAt === null ? null : { at: result.guidedAt, pausedAt: result.guidedPausedAt, countdown: !!result.guidedCountdown, revision: result.revision });
       } else if (action === "start") {
-        applyGuide({ at: Date.now() + 3000, countdown: true, revision: ++sequence.current });
+        applyGuide({ at: Date.now() + 3000, pausedAt: null, countdown: true, revision: ++sequence.current });
+      } else if (action === "pause" && current) {
+        applyGuide({ ...current, pausedAt: Date.now(), revision: ++sequence.current });
+      } else if (action === "resume" && current?.pausedAt != null) {
+        applyGuide({ ...current, at: current.at + (Date.now() - current.pausedAt), pausedAt: null, revision: ++sequence.current });
       } else if (action === "advance" && pageRef.current < bookRef.current.total) {
         showPage(pageRef.current + 1, true);
-        applyGuide({ at: Date.now() + 600, countdown: false, revision: ++sequence.current });
+        applyGuide({ at: Date.now() + 600, pausedAt: null, countdown: false, revision: ++sequence.current });
       } else applyGuide(null);
     } catch (error) {
       if (action !== "advance" && (error as { code?: string }).code !== "CONFLICT") setNotice("Impossible de modifier la lecture guidée. Réessayez.");
