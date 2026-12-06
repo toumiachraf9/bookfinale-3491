@@ -7,3 +7,5 @@ A dark walnut writing desk lit by a warm lamp, with the open book as the hero. A
 - Paper folios carry editorial running heads, chapter typography, fine letterpress ornaments, drop caps, and page numbers. Render uploaded PDF pages into the same physical leaves. Include layered edges, a fabric ribbon, lighting and a real 3D front/back leaf animation.
 - Compact bottom control bar with layout, contents, progress/page jump, and focus mode. Keep clear focus states and keyboard/touch controls; default to a single leaf on narrow displays. Reduce animation when requested by OS.
 - Warm paper dialogs for inviting and contents. Share-link rooms are capability protected; active reader count and sync state appear in the footer. No accounts required.
+
+Guided reading: brass Play in the control bar opens a wider paper dialog. A centered numeral and three brass dots carry the countdown; afterward, the full selected page remains visible with a soft amber highlight and automatic scrolling. Page and room labels, a thin word-progress rule, and a Stop control stay visible. No spoken audio.

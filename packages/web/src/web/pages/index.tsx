@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { ArrowDownToLine, BookOpen, BookOpenText, Check, ChevronRight, CircleHelp, Columns2, FileText, Link2, List, LoaderCircle, Maximize, Minimize, PanelTop, Upload, Users, X } from "lucide-react";
+import { ArrowDownToLine, BookOpen, BookOpenText, Check, ChevronRight, CircleHelp, Columns2, FileText, Link2, List, LoaderCircle, Maximize, Minimize, PanelTop, Play, Upload, Users, X } from "lucide-react";
+import { GuidedReading } from "../components/guided-reading";
 import { FolioBook, Ornament } from "../components/folio-book";
 import { useFolio } from "../hooks/use-folio";
 import { CHAPTERS } from "../lib/sample";
@@ -30,10 +31,11 @@ export default function Index() {
   const prev = first > 1, next = last < book.total;
   const spread = first === last ? String(first) : `${first}–${last}`;
   const progress = Math.round(last / book.total * 100);
-  const enabled = !f.room || status === "synced";
+  const enabled = (!f.room || status === "synced") && !f.guided;
   const onPrev = () => { if (prev) void f.turn(first - (single ? 1 : 2)); };
   const onNext = () => { if (next) void f.turn(first + (single ? 1 : 2)); };
   const close = () => setDialog(null);
+  useEffect(() => { if (f.guided) setDialog(null); }, [f.guided]);
   useEffect(() => {
     const q = matchMedia("(max-width: 690px)");
     const update = () => { setNarrow(q.matches); setLayout(null); };
@@ -42,7 +44,7 @@ export default function Index() {
   }, []);
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
-      if (dialog || e.ctrlKey || e.metaKey || e.altKey || (e.target instanceof HTMLElement && e.target.closest("input,textarea,select,[contenteditable=true]"))) return;
+      if (dialog || f.guided || e.ctrlKey || e.metaKey || e.altKey || (e.target instanceof HTMLElement && e.target.closest("input,textarea,select,[contenteditable=true]"))) return;
       if (e.key === "ArrowLeft") { e.preventDefault(); onPrev(); }
       if (e.key === "ArrowRight") { e.preventDefault(); onNext(); }
       if (e.key === "f" || e.key === "F") setFocus((v) => !v);
@@ -77,6 +79,8 @@ export default function Index() {
       <FolioBook page={first} flip={flip} doc={book.doc} total={book.total} single={single} previous={prev && enabled && !busy} next={next && enabled && !busy} onPrev={onPrev} onNext={onNext}/>
       <div className="reader-controls" aria-label="Reading controls">
         <div className="tools-left">
+          <button className="guide-play" title="Démarrer la lecture guidée" aria-label="Démarrer la lecture guidée" disabled={!enabled || !!busy || f.guideBusy} onClick={() => void f.guide("start")}>{f.guideBusy && !f.guided ? <LoaderCircle size={15} className="spin"/> : <Play size={15} fill="currentColor"/>}<span>Lecture guidée</span></button>
+          <span className="control-rule"/>
           <button className="tool" title="Contents" aria-label="Contents" onClick={() => setDialog("contents")}><List size={18}/></button>
           <span className="control-rule"/>
           <button className="tool" title={single ? "Switch to two-page view" : "Switch to single-page view"} aria-label={single ? "Switch to two-page view" : "Switch to single-page view"} onClick={() => setLayout(single ? "spread" : "single")}>{single ? <PanelTop size={17}/> : <Columns2 size={17}/>}</button>
@@ -95,8 +99,9 @@ export default function Index() {
       <button className="help-button" aria-label="Reading shortcuts" onClick={() => setDialog("help")}><CircleHelp size={15}/><span>Reading shortcuts</span></button>
     </footer>
 
-    {!dialog && (busy || f.notice) && <div className="reader-notice">{busy && <LoaderCircle size={17} className="spin"/>}<output>{busy || f.notice}</output>{!busy && <button aria-label="Dismiss message" onClick={() => f.setNotice("")}><X size={16}/></button>}</div>}
-    {dialog === "share" && <Modal title="Read together" kicker="THE READING ROOM" onClose={close}>
+    {f.guided && <GuidedReading session={f.guided} page={page} total={book.total} doc={book.doc} title={book.title} shared={!!f.room} connected={!f.room || status === "synced"} clock={f.guidedClock} advance={(rev) => void f.guide("advance", rev)} stop={() => void f.guide("stop")} busy={f.guideBusy} notice={f.notice}/>}
+    {!dialog && !f.guided && (busy || f.notice) && <div className="reader-notice">{busy && <LoaderCircle size={17} className="spin"/>}<output>{busy || f.notice}</output>{!busy && <button aria-label="Dismiss message" onClick={() => f.setNotice("")}><X size={16}/></button>}</div>}
+    {!f.guided && dialog === "share" && <Modal title="Read together" kicker="THE READING ROOM" onClose={close}>
       {status === "missing" ? <><p>This invitation is no longer available. Return to solo reading to start a new room.</p><button className="modal-primary" onClick={() => { f.leave(); close(); }}>Return to solo reading</button></> : f.room ? <>
         <p>Share the link with your reading companions. Anyone with the link can join and turn pages for the room.</p>
         <div className="invite-link"><Link2 size={17}/><input aria-label="Invitation link" ref={shareInput} value={location.href} readOnly onFocus={(e) => e.target.select()}/></div>
@@ -105,10 +110,10 @@ export default function Index() {
       </> : <><p>Make a room for this book and send the link to your friends. When anyone turns a page, everyone follows.</p>{book.doc && <p className="small-note">Your PDF will be available to anyone with the invitation link.</p>}<button className="modal-primary" disabled={!!busy} onClick={() => void f.create()}>{busy ? <LoaderCircle className="spin" size={17}/> : <Users size={17}/>} {busy || "Create a reading room"}</button></>}
       {f.notice && <output className="dialog-notice">{f.notice}</output>}
     </Modal>}
-    {dialog === "contents" && <Modal title={book.doc ? "Pages" : "Table of contents"} kicker={book.doc ? "YOUR PDF" : "THE SAMPLE EDITION"} onClose={close}>
+    {!f.guided && dialog === "contents" && <Modal title={book.doc ? "Pages" : "Table of contents"} kicker={book.doc ? "YOUR PDF" : "THE SAMPLE EDITION"} onClose={close}>
       {book.doc ? <><p>{book.title} · {book.total} {book.total === 1 ? "page" : "pages"}</p><button className="modal-primary" disabled={!enabled} onClick={() => { setJump(String(page)); setDialog("jump"); }}><ArrowDownToLine size={17}/> Go to a page</button></> : <><p>A sample edition featuring the first two chapters of Lewis Carroll’s novel.</p><ol className="chapter-list">{CHAPTERS.map((chapter) => <li key={chapter.page}><button disabled={!enabled} onClick={() => { void f.turn(chapter.page); close(); }}><span>{chapter.number}</span><strong>{chapter.title}</strong><small>{chapter.page}</small><ChevronRight size={15}/></button></li>)}</ol></>}
     </Modal>}
-    {dialog === "jump" && <Modal title="Go to page" kicker="TURN TO A PAGE" onClose={close}><form className="jump-form" onSubmit={jumpPage}><label htmlFor="page-number">Page number <span>of {book.total}</span></label><input id="page-number" aria-label="Page number" type="number" value={jump} min={1} max={book.total} required onChange={(e) => setJump(e.target.value)}/><button className="modal-primary" type="submit" disabled={!enabled}>Turn to page <ChevronRight size={17}/></button></form></Modal>}
-    {dialog === "help" && <Modal title="Reading shortcuts" kicker="MAKE YOURSELF AT HOME" onClose={close}><dl className="shortcut-list"><div><dt>Turn a page</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd></div><div><dt>Toggle focus mode</dt><dd><kbd>F</kbd></dd></div><div><dt>Exit focus or close a dialog</dt><dd><kbd>Esc</kbd></dd></div></dl><p>You can also tap a page corner or swipe across the book on a touch screen.</p></Modal>}
+    {!f.guided && dialog === "jump" && <Modal title="Go to page" kicker="TURN TO A PAGE" onClose={close}><form className="jump-form" onSubmit={jumpPage}><label htmlFor="page-number">Page number <span>of {book.total}</span></label><input id="page-number" aria-label="Page number" type="number" value={jump} min={1} max={book.total} required onChange={(e) => setJump(e.target.value)}/><button className="modal-primary" type="submit" disabled={!enabled}>Turn to page <ChevronRight size={17}/></button></form></Modal>}
+    {!f.guided && dialog === "help" && <Modal title="Reading shortcuts" kicker="MAKE YOURSELF AT HOME" onClose={close}><dl className="shortcut-list"><div><dt>Turn a page</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd></div><div><dt>Toggle focus mode</dt><dd><kbd>F</kbd></dd></div><div><dt>Exit focus or close a dialog</dt><dd><kbd>Esc</kbd></dd></div></dl><p>You can also tap a page corner or swipe across the book on a touch screen.</p></Modal>}
   </div>;
 }

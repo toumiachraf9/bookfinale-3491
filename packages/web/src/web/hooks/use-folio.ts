@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Flip } from "../components/folio-book";
 import { client } from "../lib/api";
+import { readingText } from "../lib/guided";
 import { openPdf, type PdfDocument } from "../lib/pdf";
 import { SAMPLE_PAGES, SAMPLE_TITLE } from "../lib/sample";
 
+export type GuidedState = { at: number; countdown: boolean; revision: number };
 type Book = { title: string; doc: PdfDocument | null; total: number; file?: File; id: string | null };
 const sample: Book = { title: SAMPLE_TITLE, doc: null, total: SAMPLE_PAGES.length, id: null };
 const message = (error: unknown, fallback: string) => error instanceof Error && error.message && !/failed to fetch|internal server error/i.test(error.message) ? error.message : fallback;
@@ -12,6 +14,9 @@ export function useFolio(single: boolean) {
   const [room, setRoom] = useState(() => new URLSearchParams(location.search).get("room"));
   const [book, setBook] = useState<Book>(sample);
   const [page, setPage] = useState(1);
+  const [guided, setGuided] = useState<GuidedState | null>(null);
+  const [guideBusy, setGuideBusy] = useState(false);
+  const guideRef = useRef<GuidedState | null>(null), clockOffset = useRef(0), clockLatency = useRef(Infinity);
   const [flip, setFlip] = useState<Flip | null>(null);
   const [active, setActive] = useState(1);
   const [status, setStatus] = useState<"solo" | "connecting" | "synced" | "offline" | "missing">(room ? "connecting" : "solo");
@@ -23,6 +28,15 @@ export function useFolio(single: boolean) {
   const mode = useRef(single);
   mode.current = single;
 
+  const guidedClock = useCallback(() => Date.now() + clockOffset.current, []);
+  const applyGuide = useCallback((state: GuidedState | null) => { guideRef.current = state; setGuided(state); }, []);
+  const syncClock = useCallback((serverNow: number, sent: number) => {
+    const received = Date.now(), latency = received - sent;
+    if (latency <= clockLatency.current + 75) {
+      clockLatency.current = Math.min(clockLatency.current, latency);
+      clockOffset.current = serverNow + latency / 2 - received;
+    }
+  }, []);
   const showPage = useCallback((target: number, animate: boolean) => {
     const next = Math.max(1, Math.min(target, bookRef.current.total));
     const from = pageRef.current;
@@ -55,8 +69,10 @@ export function useFolio(single: boolean) {
       if (closed || pending || missing || busyRef.current || lock.current) return;
       pending = true;
       try {
+        const sent = Date.now();
         const state = await client.room.sync({ room, reader });
         if (closed || busyRef.current || lock.current) return;
+        syncClock(state.serverNow, sent);
         setActive(state.active);
         if (state.revision > revision.current) {
           if (state.book !== bookRef.current.id) {
@@ -68,6 +84,7 @@ export function useFolio(single: boolean) {
             } else swap(sample, state.page);
           } else showPage(state.page, revision.current >= 0);
           revision.current = state.revision;
+          applyGuide(state.guidedAt === null ? null : { at: state.guidedAt, countdown: !!state.guidedCountdown, revision: state.revision });
         }
         setStatus("synced");
       } catch (error) {
@@ -79,13 +96,13 @@ export function useFolio(single: boolean) {
       } finally { pending = false; }
     };
     void sync();
-    const timer = window.setInterval(sync, 1400);
+    const timer = window.setInterval(sync, 850);
     return () => { closed = true; clearInterval(timer); };
-  }, [room, reader, showPage, swap]);
+  }, [room, reader, showPage, swap, applyGuide, syncClock]);
 
   const turn = async (target: number) => {
     const next = Math.min(book.total, Math.max(1, target));
-    if (!Number.isFinite(next) || next === pageRef.current || busyRef.current || lock.current || (room && status !== "synced")) return;
+    if (guideRef.current || !Number.isFinite(next) || next === pageRef.current || busyRef.current || lock.current || (room && status !== "synced")) return;
     if (!room) { showPage(next, true); return; }
     lock.current = true;
     const from = pageRef.current;
@@ -107,7 +124,7 @@ export function useFolio(single: boolean) {
   };
 
   const chooseFile = async (file: File) => {
-    if (busyRef.current || lock.current) return;
+    if (guideRef.current || busyRef.current || lock.current) return;
     if (!/\.pdf$/i.test(file.name) && file.type !== "application/pdf") { setNotice("Choose a PDF file."); return; }
     if (file.size > 25 * 1024 * 1024) { setNotice("Choose a PDF under 25 MB."); return; }
     busyRef.current = true;
@@ -133,7 +150,7 @@ export function useFolio(single: boolean) {
   };
 
   const create = async () => {
-    if (busyRef.current || room) return;
+    if (guideRef.current || busyRef.current || room) return;
     busyRef.current = true; setBusy("Creating room…"); setNotice("");
     try {
       const { room: id } = await client.room.create({ page: pageRef.current });
@@ -149,11 +166,42 @@ export function useFolio(single: boolean) {
     finally { busyRef.current = false; setBusy(""); }
   };
 
+  const guide = useCallback(async (action: "start" | "stop" | "advance", expected?: number) => {
+    const current = guideRef.current;
+    if (busyRef.current || lock.current || (action === "start" ? !!current : !current) || (expected !== undefined && expected !== current?.revision) || (room && status !== "synced")) return;
+    lock.current = true;
+    if (action !== "advance") setGuideBusy(true);
+    try {
+      if (action === "start") {
+        const text = await readingText(bookRef.current.doc, pageRef.current);
+        if (!text.some((line) => /[\p{L}\p{N}]/u.test(line))) {
+          setNotice("Aucun texte sélectionnable sur cette page. Pour un PDF scanné, utilisez une version avec reconnaissance de texte (OCR).");
+          return;
+        }
+      }
+      if (room) {
+        const sent = Date.now();
+        const result = await client.room.guide({ room, action, book: bookRef.current.id, revision: revision.current });
+        syncClock(result.serverNow, sent);
+        revision.current = result.revision;
+        showPage(result.page, true);
+        applyGuide(result.guidedAt === null ? null : { at: result.guidedAt, countdown: !!result.guidedCountdown, revision: result.revision });
+      } else if (action === "start") {
+        applyGuide({ at: Date.now() + 3000, countdown: true, revision: ++sequence.current });
+      } else if (action === "advance" && pageRef.current < bookRef.current.total) {
+        showPage(pageRef.current + 1, true);
+        applyGuide({ at: Date.now() + 600, countdown: false, revision: ++sequence.current });
+      } else applyGuide(null);
+    } catch (error) {
+      if (action !== "advance" && (error as { code?: string }).code !== "CONFLICT") setNotice("Impossible de modifier la lecture guidée. Réessayez.");
+    } finally { lock.current = false; if (action !== "advance") setGuideBusy(false); }
+  }, [room, status, syncClock, showPage, applyGuide]);
+
   const leave = () => {
     const url = new URL(location.href); url.searchParams.delete("room"); history.replaceState(null, "", url);
-    revision.current = -1; setRoom(null); setStatus("solo"); setActive(1); setNotice("");
+    revision.current = -1; clockOffset.current = 0; clockLatency.current = Infinity; applyGuide(null); setRoom(null); setStatus("solo"); setActive(1); setNotice("");
     if (bookRef.current.doc && !bookRef.current.file) swap(sample, 1);
     else swap({ ...bookRef.current, id: null }, pageRef.current);
   };
-  return { room, book, page, flip, status, active, busy, notice, setNotice, chooseFile, create, leave, turn };
+  return { room, book, page, flip, status, active, busy, notice, setNotice, chooseFile, create, leave, turn, guided, guide, guideBusy, guidedClock };
 }
